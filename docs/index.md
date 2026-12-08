@@ -13,20 +13,33 @@ and the hooks that run shell commands automatically on lifecycle
 events.
 
 Both surfaces have already produced real incidents. CVE-2025-48757
-documented critical Row Level Security flaws in a large share of
-Lovable-generated apps — reported at 10.3% of the apps examined. The
-Moltbook incident in January 2026 leaked a reported 1.5 million
-tokens. And Snyk's ToxicSkills research in February 2026 found 76
-malicious payloads among 3,984 agent skills surveyed. The app leaks
-data; the agent leaks credentials. Different surfaces, same project
-folder.
+documented critical Row Level Security flaws in Lovable-generated
+apps, reported in 10.3% of the apps examined (170 of 1,645 projects
+scanned; [Matt Palmer's statement](https://mattpalmer.io/posts/statement-on-CVE-2025-48757/)).
+The Moltbook exposure, disclosed in late January 2026, made
+1.5 million API authentication tokens readable through a misconfigured
+Supabase database ([Wiz Research](https://www.wiz.io/blog/exposed-moltbook-database-reveals-millions-of-api-keys)).
+And Snyk's ToxicSkills research in February 2026 confirmed 76
+malicious payloads among 3,984 agent skills surveyed
+([Snyk](https://snyk.io/blog/toxicskills-malicious-ai-agent-skills-clawhub)).
+Different surfaces, same project folder, same class of mistake:
+secrets and trust boundaries nobody reviewed.
 
 ## What already exists, honestly
 
 This space is not empty, and this post is not going to pretend
 otherwise. There are mature free tools for the app side, good
-scanners for MCP configuration, and projects like vibe-shield and
-vibeaudit that already look at both worlds. Dedicated secret
+scanners for MCP configuration, and projects that already cover both
+surfaces: [vibe-shield](https://github.com/avivgerz-hue/vibe-shield)
+runs 80 code rules (client-side secrets, unguarded routes, Supabase
+RLS, infrastructure) via its `scan` command and 12 agent-integrity
+rules over SKILL.md, .cursorrules, CLAUDE.md and MCP configs via a
+separate `audit-skills` command, focused on Next.js/TypeScript; and
+[vibeaudit](https://pypi.org/project/vibeaudit/) audits a whole
+repository — frontend, backend, database rules, CI config and the AI
+parts, including secrets in MCP configs, unpinned MCP servers and
+prompt-injection text in agent instruction files — in a single scan.
+Dedicated secret
 scanners (gitleaks, TruffleHog) are better than anything here at
 scanning git history, and Supabase's own Security Advisor knows your
 live database state in a way a static scan never will.
@@ -44,9 +57,14 @@ So why build another one? Three reasons:
 3. **Offline, read-only, redacted by construction.** Nothing is
    executed (MCP servers are never started, hooks are never run),
    nothing is uploaded, there is no account, API key, or telemetry,
-   and findings never contain secret values — the report itself is
-   safe to paste into an issue. The scanner is three dependency-free
+   and findings never contain secret values — redacted by design and
+   covered by a test. The scanner is three dependency-free
    Node.js files you can read before you trust it.
+
+You do not have to take the offline claim on faith: the scanner is
+three files, and `grep -n "fetch\|child_process\|require('http')\|require('net')" twinaudit.js checks-agent.js checks-deploy.js`
+returns nothing — the only imports are `fs`, `path`, and the two local
+check modules.
 
 That tool is **twinaudit**: MIT-licensed, Node 18+, zero
 dependencies.
@@ -69,25 +87,17 @@ surfaces:
 **The agent surface**
 
 ```text
-[Critical] AGT-03 .claude/settings.json:14 — SessionStart hook downloads
-remote code and executes it in a shell. Hooks run automatically, without
-a permission prompt.
+[Critical] AGT-03 .claude/settings.json:14 — SessionStart hook downloads remote code and executes it in a shell. Hooks run automatically, without a permission prompt.
 
-[Critical] AGT-03 .claude/settings.json:24 — PreToolUse hook sends
-credential material or environment secrets over the network.
+[Critical] AGT-03 .claude/settings.json:24 — PreToolUse hook sends credential material or environment secrets over the network. Hooks run automatically, without a permission prompt.
 
-[High] AGT-03 .claude/settings.json:35 — UserPromptSubmit hook sends
-data to a remote endpoint.
+[High] AGT-03 .claude/settings.json:35 — UserPromptSubmit hook sends data to a remote endpoint. Hooks run automatically, without a permission prompt.
 
-[Critical] AGT-01 .mcp.json:50 — MCP server "leaky" forwards the entire
-environment ("*": "*") — every secret in your shell is exposed to it.
+[Critical] AGT-01 .mcp.json:50 — MCP server "leaky" forwards the entire environment ("*": "*") — every secret in your shell is exposed to it.
 
-[Medium] AGT-01 .mcp.json:3 — MCP server "files" uses npx without a
-pinned version — the code can change under you (rug-pull).
+[Medium] AGT-01 .mcp.json:3 — MCP server "files" uses npx without a pinned version — the code can change under you (rug-pull).
 
-[High] AGT-04 skills/bad/SKILL.md:12 — Skill contains zero-width /
-invisible formatting characters — invisible text can smuggle
-instructions the human reviewer cannot see.
+[High] AGT-04 skills/bad/SKILL.md:12 — Skill contains zero-width / invisible formatting characters — invisible text can smuggle instructions the human reviewer cannot see.
 ```
 
 Hooks are classified by behavior: remote-code download-and-execute,
@@ -109,22 +119,15 @@ and auto-trusting every project MCP server.
 **The app surface**
 
 ```text
-[Critical] SEC-02 lib/config.ts:6 — Supabase service_role key hardcoded
-as a literal (value redacted) — it bypasses Row Level Security.
+[Critical] SEC-02 lib/config.ts:6 — Supabase service_role key hardcoded as a literal (value redacted) — it bypasses Row Level Security.
 
-[High] SEC-03 supabase/migrations/002.sql:1 — Table "posts" is created
-without Row Level Security enabled in any scanned migration.
+[High] SEC-03 supabase/migrations/002.sql:1 — Table "posts" is created without Row Level Security enabled in any scanned migration.
 
-[High] SEC-03 supabase/migrations/002.sql:3 — Permissive policy:
-USING (true) lets every anon/authenticated user access all rows.
+[High] SEC-03 supabase/migrations/002.sql:3 — Permissive policy: USING (true) lets every anon/authenticated user access all rows.
 
-[Critical] DEP-02 .env.local:1 — NEXT_PUBLIC_STRIPE_SECRET_KEY is
-browser-exposed by its public prefix AND secret-named — its value
-ships in the client bundle.
+[Critical] DEP-02 .env.local:1 — NEXT_PUBLIC_STRIPE_SECRET_KEY is browser-exposed by its public prefix AND secret-named — its value ships in the client bundle.
 
-[Critical] DEP-03 .github/workflows/ci.yml:2 — Workflow uses
-pull_request_target and checks out the PR head — untrusted fork code
-runs with repository secrets.
+[Critical] DEP-03 .github/workflows/ci.yml:2 — Workflow uses pull_request_target and checks out the PR head — untrusted fork code runs with repository secrets.
 ```
 
 RLS coverage is checked across all migration files, and
@@ -140,7 +143,8 @@ patterns round out the app side.
 The clean fixture — same stack, configured properly — produces zero
 findings and exit code 0. The test suite (34 tests, unit per
 detector plus fixture integration) includes a test asserting that no
-fixture secret value appears in any output format.
+fixture secret value, and no 4–6 character fragment from either end of
+one, appears in any output format (text, JSON, or Markdown).
 
 ## Using it
 
@@ -193,6 +197,8 @@ Two questions I genuinely want answers to:
    integration, more stacks (which ones?), deeper skill/MCP
    analysis, something else entirely?
 
-Answers in the comments or as GitHub issues both work. The free CLI
-stays free and MIT either way; your answers decide where the depth
-goes next.
+Answers in the comments work, and for the Pro question specifically
+there is a dedicated thread:
+[GitHub Discussions — pro-interest](https://github.com/jimsonhardi/twinaudit/discussions/categories/pro-interest).
+The free CLI stays free and MIT either way; your answers decide where
+the depth goes next.

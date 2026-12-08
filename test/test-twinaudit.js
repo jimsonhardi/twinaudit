@@ -318,15 +318,50 @@ test('vuln fixture: every rule group fires, exit 1', () => {
   assert.strictEqual(core.exitCodeFor(r.findings), 1);
 });
 
-test('no fixture secret value appears in any output format', () => {
+test('no fixture secret value or 4-6 char fragment appears in any output format', () => {
+  // Collect the actual secret-looking values planted in the vuln fixture,
+  // so this test tracks the fixture instead of a hand-maintained list.
+  const secrets = [];
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) { walk(p); continue; }
+      const text = fs.readFileSync(p, 'utf8');
+      for (const m of text.matchAll(/"([^"\n]{12,})"|'([^'\n]{12,})'|=([A-Za-z0-9_-]{16,})/g)) {
+        const v = m[1] || m[2] || m[3];
+        if (/sk[-_]|eyJ|hunter2|tok_|ghp_|FAKE/.test(v)) secrets.push(v);
+      }
+      for (const m of text.matchAll(/postgres:\/\/[^:\s"]+:([^@\s"]+)@/g)) {
+        secrets.push(m[1]); // database password inside the URL
+      }
+    }
+  };
+  walk(path.join(ROOT, 'fixtures', 'vuln'));
+  const uniq = [...new Set(secrets)];
+  assert.ok(uniq.length >= 8, `expected >=8 fixture secrets, got ${uniq.length}`);
+
   const r = core.scanProject(path.join(ROOT, 'fixtures', 'vuln'));
-  const outputs = [
-    core.formatText('fixtures/vuln', r),
-    core.formatMarkdown('fixtures/vuln', r),
-    JSON.stringify(r.findings),
-  ].join('\n');
-  for (const leak of ['fakesignaturepart', 'hunter2', 'eyJhbGciOiJIUzI1NiIs']) {
-    assert.ok(!outputs.includes(leak), `output leaked ${leak}`);
+  const formats = {
+    text: core.formatText('fixtures/vuln', r),
+    markdown: core.formatMarkdown('fixtures/vuln', r),
+    json: JSON.stringify(r.findings),
+  };
+  // A 4-char fragment that is exactly a public credential-type prefix
+  // (named in finding messages, e.g. "GitHub token (ghp_...)") is not
+  // secret material. Every other fragment must be absent.
+  const GENERIC_PREFIXES = new Set(['ghp_']);
+  for (const [name, out] of Object.entries(formats)) {
+    for (const secret of uniq) {
+      assert.ok(!out.includes(secret),
+        `${name} output leaked a full fixture secret`);
+      for (const n of [4, 5, 6]) {
+        for (const frag of [secret.slice(0, n), secret.slice(-n)]) {
+          if (GENERIC_PREFIXES.has(frag)) continue;
+          assert.ok(!out.includes(frag),
+            `${name} output leaked a ${n}-char fragment of a fixture secret`);
+        }
+      }
+    }
   }
 });
 
