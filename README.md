@@ -1,4 +1,4 @@
-# twinaudit
+# twinaudit v0.2.0
 
 **One local, offline, read-only scan for the two surfaces an AI-built
 project exposes: the app, and the agent around it.**
@@ -12,9 +12,13 @@ audits both, in one pass, on your machine:
   never run, scanned code is only read as text.
 - **Nothing is uploaded.** No account, no API key, no telemetry.
 - **No dependencies.** Pure Node.js standard library — the whole
-  scanner is three files you can read before you trust it.
-- **Findings never contain secret values.** Evidence is redacted by
-  construction, so the report itself is safe to share.
+  scanner is three dependency-free files you can read before you
+  trust it: 2,406 lines in v0.2.0 (`twinaudit.js` 1,302,
+  `checks-agent.js` 748, `checks-deploy.js` 356), up from 1,334 lines
+  in v0.1.0.
+- **Redaction, with limits stated.** Findings redact secret values that match known patterns (provider prefixes, JWTs, long high-entropy literals) in messages, file paths, and server/env names, in text, JSON, and Markdown output. This is covered by tests that also check 4-6 character fragments. Short or unusual secrets without a recognizable prefix may not be recognized, so review a report before sharing it publicly.
+
+You do not have to take the offline claim on faith. The scanner is three files; list every import with `grep -nE "require\(" twinaudit.js checks-agent.js checks-deploy.js` — you should see only `fs`, `path`, and the two local check modules. The word `fetch` still appears in the source, but only inside a detection pattern and a message string (the scanner looks for it in hooks); `child_process` does not appear at all, and no network or process-spawning API is imported or called. The only write is `--out`, which refuses to write inside the scanned tree.
 
 ## Install / run
 
@@ -31,8 +35,17 @@ Options:
 ```bash
 node twinaudit.js ./my-app --json          # machine-readable
 node twinaudit.js ./my-app --format md     # Markdown report
-node twinaudit.js ./my-app --out report.md --format md
+node twinaudit.js ./my-app --out ../report.md --format md
+node twinaudit.js ./my-app --no-ignore     # disable all suppression
 ```
+
+Unknown flags, invalid `--format` values, and missing flag values are
+usage errors (exit 2), never silently ignored. `--out` must point
+**outside** the scanned directory — twinaudit refuses to overwrite
+files inside the tree it is auditing, which is what keeps the scan
+read-only. Every report counts **suppressed findings** and **skipped
+files** (too large, binary, symlink, unreadable, skipped directory,
+with reasons), so a clean result states exactly what it does not cover.
 
 Exit code: `0` no High/Critical findings, `1` at least one
 High/Critical finding, `2` usage/IO error — CI-friendly.
@@ -65,24 +78,22 @@ High/Critical finding, `2` usage/IO error — CI-friendly.
 
 ## Example output
 
-```text
-$ node twinaudit.js ./my-app
-twinaudit v0.1.0 — scan of ./my-app
-Files scanned: 42
-Findings: 3 (Critical 1, High 2, Medium 0, Low 0)
+Real run against the shipped vulnerable fixture (excerpt — the full
+run reports all 53 findings):
 
-[Critical] AGT-03 .claude/settings.json:14 — SessionStart hook downloads
-remote code and executes it in a shell. Hooks run automatically, without
-a permission prompt.
-         Fix: Hooks must be local, reviewed scripts committed with the
-         project. Remove network downloads, credential access and data
-         sending from hooks.
-[High] SEC-03 supabase/migrations/002.sql:1 — Table "posts" is created
-without Row Level Security enabled in any scanned migration.
-         Fix: Add ALTER TABLE posts ENABLE ROW LEVEL SECURITY; plus
-         policies restricting rows to their owner (e.g. auth.uid() = user_id).
-[High] AGT-01 .mcp.json:3 — MCP filesystem server "files" is scoped to
-home/root — the agent can read credentials anywhere under it.
+```text
+$ node twinaudit.js fixtures/vuln
+twinaudit v0.2.0 — scan of fixtures/vuln
+Files scanned: 12
+Files skipped: 0
+Suppressed findings: 0
+Findings: 53 (Critical 16, High 28, Medium 9, Low 0)
+
+[Critical] AGT-03 .claude/settings.json:14 — SessionStart hook downloads remote code and executes it in a shell. Hooks run automatically, without a permission prompt.
+         Fix: Hooks must be local, reviewed scripts committed with the project. Remove network downloads, credential access and data sending from hooks.
+[High] SEC-03 supabase/migrations/002.sql:1 — Table "public.posts" is created without Row Level Security enabled in any scanned migration.
+         Fix: Add ALTER TABLE public.posts ENABLE ROW LEVEL SECURITY; plus policies restricting rows to their owner (e.g. auth.uid() = user_id).
+[High] AGT-01 .mcp.json:3 — MCP filesystem server "files" is scoped to home/root or escapes upward (../) — the agent can read credentials anywhere under it.
          Fix: Scope the filesystem server to one project directory only.
 ```
 
@@ -99,7 +110,44 @@ fixtures
 lib/legacy.ts:SEC-05
 ```
 
-Or add an inline comment on the flagged line: `// twinaudit-ignore`.
+Or add an inline comment on the flagged line: `// twinaudit-ignore`
+(also `#`, `--`, `/* */`, `<!-- -->` comment forms; the marker inside
+a string literal does not suppress). Suppressed findings are counted
+in every format, and `--no-ignore` disables suppression entirely —
+useful when auditing a repository you do not trust, since the scanned
+repo controls its own `.twinaudit-ignore`.
+
+Malformed agent/MCP configuration is a High finding, not a silent
+skip, and dangerous hook/command text inside a broken config is still
+audited. JSONC (comments, trailing commas) is parsed and audited, and
+reported explicitly because strict-JSON clients may ignore the file.
+
+## Redaction
+
+Findings redact secret values that match known patterns (provider prefixes, JWTs, long high-entropy literals) in messages, file paths, and server/env names, in text, JSON, and Markdown output. This is covered by tests that also check 4-6 character fragments. Short or unusual secrets without a recognizable prefix may not be recognized, so review a report before sharing it publicly.
+
+### Redaction limits
+
+Residual risk, stated as-is: a short or unusual secret (under roughly
+40 characters, with no recognizable provider prefix and no
+high-entropy shape the patterns match) in a file name, path, or
+server/env name may not be recognized as a secret and could still
+appear in a report. Redaction is pattern-based, so a credential shape
+outside the known patterns is outside its coverage. Review a report
+before sharing it publicly, as with any scanner output.
+
+## Coverage
+
+Scanned: `.js/.jsx/.ts/.tsx/.mjs/.cjs`, `.py`, `.sql`, `.json`
+(including `.mcp.json`, `.claude.json`, `.claude/settings*.json`,
+`.cursor/hooks.json`), `.rules`, `.yml/.yaml` (GitHub Actions under
+`.github/workflows/`), `.env*`, `.envrc`, `SKILL.md`, `CLAUDE.md`,
+`AGENTS.md`, `.cursorrules`. Files over 1 MiB, binary files, and
+symlinks are not scanned and are reported as skipped with a reason;
+`node_modules`, `.git`, `dist`, `build`, and similar output/vendor
+directories are skipped and counted. Other file types (`.toml`,
+`.sh`, `Dockerfile`, general Markdown) are out of scope and are not
+counted as skipped.
 
 ## Honest limitations
 
@@ -118,13 +166,25 @@ Or add an inline comment on the flagged line: `// twinaudit-ignore`.
 - Stack coverage is deliberately narrow and deep (Next.js / Supabase /
   Firebase + Claude Code / Cursor style agent configs) rather than
   broad and shallow.
+- Suppression and inline-ignore detection are static heuristics:
+  multi-line template literals can confuse comment detection, and a
+  negation in a skill file only suppresses a pattern it directly
+  binds to. `--no-ignore` is the auditable path for untrusted repos.
+- Secret redaction is pattern-based; see *Redaction limits* above.
+- A Firebase Web API key (`AIza...`) is treated as public only in a
+  specifically recognizable web-client config (`apiKey` alongside a
+  marker such as `authDomain`/`appId`/`firebaseConfig`, or the public
+  `NEXT_PUBLIC_FIREBASE_API_KEY` variable). The same key shape in a
+  server file that merely mentions Firebase is still flagged, and a
+  minimal client config with no recognizable marker may be flagged
+  for review.
 
 ## Development
 
 ```bash
-npm test            # 34 tests: unit per detector + fixture integration
-npm run scan:clean  # fixtures/clean  -> 0 findings
-npm run scan:vuln   # fixtures/vuln   -> every rule group fires
+npm test            # 79 tests: unit per detector + fixture integration
+npm run scan:clean  # fixtures/clean  -> 0 findings, exit 0
+npm run scan:vuln   # fixtures/vuln   -> 12 files scanned, 53 findings (Critical 16, High 28, Medium 9, Low 0), exit 1
 ```
 
 All fixture secrets are fake. The scanner's own repository ships a

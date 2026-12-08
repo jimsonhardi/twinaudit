@@ -6,3 +6,4 @@ twinaudit.js:SEC-05
 twinaudit.js:SEC-06
 test:SEC-01
 test:DEP-02
+test:SEC-04
