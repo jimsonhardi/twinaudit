@@ -62,7 +62,7 @@ So why build another one? Three reasons:
    Node.js files you can read before you trust it.
 
 You do not have to take the offline claim on faith: the scanner is
-three files, and `grep -n "fetch\|child_process\|require('http')\|require('net')" twinaudit.js checks-agent.js checks-deploy.js`
+three files, and `grep -nE "fetch|child_process|require\(['\"](node:)?(http|https|net)['\"]\)|from ['\"](node:)?(http|https|net)['\"]|import\(['\"](node:)?(http|https|net)['\"]\)" twinaudit.js checks-agent.js checks-deploy.js`
 returns nothing — the only imports are `fs`, `path`, and the two local
 check modules.
 
