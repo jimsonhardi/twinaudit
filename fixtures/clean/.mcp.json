@@ -1,0 +1,30 @@
+{
+  "mcpServers": {
+    "files": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem@1.2.3",
+        "/home/user/project"
+      ],
+      "env": {
+        "GITHUB_TOKEN": "${GITHUB_TOKEN}"
+      },
+      "autoApprove": [
+        "read_file"
+      ]
+    },
+    "py": {
+      "command": "uvx",
+      "args": [
+        "some-mcp-server==2.0.1"
+      ]
+    },
+    "remote": {
+      "url": "https://mcp.example.invalid/sse",
+      "autoApprove": [
+        "search"
+      ]
+    }
+  }
+}

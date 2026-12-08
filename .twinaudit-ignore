@@ -1,0 +1,8 @@
+# twinaudit's own test fixtures contain planted vulnerabilities.
+fixtures
+# The scanner's own pattern definitions and test data mention the
+# dangerous patterns it detects.
+twinaudit.js:SEC-05
+twinaudit.js:SEC-06
+test:SEC-01
+test:DEP-02
